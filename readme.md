@@ -11,6 +11,6 @@
 - Output goes in `build/nsis/Zygans_Parabox_Editor_`(version)`.exe`
 
 # To develop:
-- Python 3.14.7 (Python 3.10 works too)
-- `pip install -r requirements.txt` - on 3.14.7 this also builds imgui from the bundled patched source in `pyimgui-py314-src/`; on 3.10 install a matching imgui 1.4.1 wheel from https://github.com/sudo-jade/pyimgui/releases instead
+- Python 3.14.7
+- `pip install -r requirements.txt` - on 3.14.7 this also builds imgui from the bundled patched source in `pyimgui-py314-src/`
 - Run `python sdl2_start.py` (or `python glfw_start.py` as the fallback)
