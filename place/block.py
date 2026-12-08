@@ -1,6 +1,6 @@
 import imgui, colorsys
 from place.walls import Wall
-from .utils import to_bool, draw_epsilon, draw_shine, draw_eyes, draw_weight, draw_pin, useful_change, special_effects, inbounds
+from .utils import to_bool, draw_epsilon, draw_shine, draw_eyes, draw_weight, draw_pin, draw_glue_edges, draw_oneway_gate, useful_change, special_effects, inbounds, imgui_label_left, imgui_glue_editor, glue_string_inline, imgui_oneway_editor, oneway_string_inline, gate_copy_lines, gate_root_groups, gate_link_pairs, gate_tile_at, gate_tile_root, gate_box_draw_rgb, gate_button_draw_rgb
 from state import Design, UIstate, usefulmod
 from .palette import Palette
 from .ref import Ref
@@ -33,31 +33,27 @@ class Block:
         self.exitref = None
         self.refs = set()
         self.level = level
-        self.show = True
+        self.show = False
         self.music = None
-        # UsefulMod (Internal)
+        self.glue = 0
+        self.oneway = ''
         if "usefulTags" in kwargs: self.usefulTags = kwargs["usefulTags"]
         else: self.usefulTags = []
         if "usefulVal" in kwargs: self.usefulVal = kwargs["usefulVal"]
         else: self.usefulVal = {}
-    # UsefulMod (Always Enabled Internal)
-    # TODO fix usefulget.0
     def get_useful(self):
         return {"usefulTags": self.usefulTags.copy(), "usefulVal": self.usefulVal}
     def __repr__(self):
         return f'<Block of ID {self.id} at ({self.x},{self.y}) inside of {f"<{self.parent.__class__.__name__} of ID {self.parent.id} at ({self.x},{self.y})>" if self.parent is not None else None} with {len(self.children)} children>'
     def get_refs(self):
         for ref in self.refs.copy():
-            # This won't remove ref blocks (I checked)
             if ref.parent == None or ref.id != self.id:
                 self.refs.remove(ref)
         return self.refs
     def copy(self, level=None, held=False):
 
-        if self.fillwithwalls: return self.full_copy(level) # duplicate solid blocks
-        # TODO why?
-        if (held or self.parent or (self.exitref and self.exitref.id == self.id and self.exitref.parent is not None)): # if I already exist somewhere:
-            # Check if I exist out bounds of a parent remove and return block
+        if self.fillwithwalls: return self.full_copy(level)
+        if (held or self.parent or (self.exitref and self.exitref.id == self.id and self.exitref.parent is not None)):
             if self.parent and not inbounds(self):
                 self.parent.remove_child(self)
                 return self
@@ -65,9 +61,8 @@ class Block:
                 if not inbounds(self.exitref):
                     self.exitref.parent.remove_child(self.exitref)
                     return self
-            # return ref to self
             return self.make_ref(level)
-        else: # if I don't exist anywhere:
+        else:
             return self
 
     def full_copy(self, level, id=None):
@@ -88,31 +83,31 @@ class Block:
         options = {}
         if saved:
             options["decoy"] = True
-        # A decoy is a version of the block that is gaurenteed not to be a clone as it is a ref only made
-        # For saving
         return Ref(level, 0 if new else self.x, 0 if new else self.y, self.id, 0 if new else 1, 0, 0, 0, 0, -1, self.player, self.possessable, self.playerorder, self.fliph, self.floatinspace, self.specialeffect, **options)
-    
+
     def save(self, level, indent, saved_blocks):
         if self in saved_blocks and not self.fillwithwalls:
-            # Rely on decoy to add useful to self
             ref = self.make_ref(level, False, True).save(level, indent, saved_blocks)
             self.exitref = None
             return ref
         else:
             saved_blocks.append(self)
 
-        # No longer adding ref
         line = ["Block", int(self.x), int(self.y), int(self.id), int(self.width), int(self.height), f"{self.hue:1.3g}", f"{self.sat:1.3g}", f"{self.val:1.3g}", f"{self.zoomfactor:1.3g}", int(self.fillwithwalls), int(self.player), int(self.possessable), int(self.playerorder), int(self.fliph), int(self.floatinspace), int(self.specialeffect)]
         block = "\n" + "\t"*indent + " ".join(str(i) for i in line)
+        block += glue_string_inline(self.glue)
+        block += oneway_string_inline(self)
 
-        # UsefulMod (Always Enabled Internal)
         block = savekeys(self, indent) + block
 
-        for child in self.children:
+        non_floors = [c for c in self.children if type(c) != Floor]
+        floors = [c for c in self.children if type(c) == Floor]
+        for child in list(reversed(non_floors)) + floors:
             if 0 <= child.x < self.width and 0 <= child.y < self.height:
                 block += child.save(level, indent + 1, saved_blocks)
             else:
-                pass # discard out of bounds children on save
+                pass
+        block += gate_copy_lines(self, indent + 1)
         return block
 
     def draw_children(self, draw_list, x, y, width, height, level, depth, fliph):
@@ -128,13 +123,68 @@ class Block:
                     child.draw(draw_list, x + (self.width - 1 - child.x) * inner_width, y + (self.height - 1 - child.y) * inner_height, inner_width, inner_height, level, depth + 1, True)
                 else:
                     child.draw(draw_list, x + child.x * inner_width, y + (self.height - 1 - child.y) * inner_height, inner_width, inner_height, level, depth + 1, False)
-    
+            self.draw_gate_links(draw_list, x, y, inner_width, inner_height, fliph)
+
+    def draw_gate_links(self, draw_list, x, y, inner_width, inner_height, fliph):
+        side = min(inner_width, inner_height)
+
+        def center(tx, ty):
+            if fliph:
+                tx = self.width - 1 - tx
+            return (x + tx * inner_width + inner_width / 2.0,
+                    y + (self.height - 1 - ty) * inner_height + inner_height / 2.0)
+
+        for kind in ("BO", "BU"):
+            for root, tiles in gate_root_groups(self, kind):
+                rgb = gate_box_draw_rgb(root) if kind == "BO" else gate_button_draw_rgb(root)
+                if rgb is None:
+                    continue
+                r, g, b = rgb
+                for tile in tiles:
+                    if not (0 <= tile.x < self.width and 0 <= tile.y < self.height):
+                        continue
+                    for nx, ny in ((tile.x + 1, tile.y), (tile.x, tile.y + 1)):
+                        neighbor = gate_tile_at(self, nx, ny, kind)
+                        if neighbor is None or gate_tile_root(neighbor, kind) is not root:
+                            continue
+                        ax, ay = center(tile.x, tile.y)
+                        bx, by = center(nx, ny)
+                        if kind == "BO":
+                            if ay == by:
+                                draw_list.add_rect_filled(min(ax, bx), ay - inner_height * 0.4,
+                                                          max(ax, bx), ay + inner_height * 0.4,
+                                                          imgui.get_color_u32_rgba(r, g, b, 0.5))
+                            else:
+                                draw_list.add_rect_filled(ax - inner_width * 0.4, min(ay, by),
+                                                          ax + inner_width * 0.4, max(ay, by),
+                                                          imgui.get_color_u32_rgba(r, g, b, 0.5))
+                        else:
+                            draw_list.add_line(ax, ay, bx, by,
+                                               imgui.get_color_u32_rgba(r, g, b, 0.8),
+                                               max(side * 0.3, 1.0))
+
+        thickness = max(side / 8.0, 1.0)
+        for box_root, box_tiles, btn_root, btn_tiles in gate_link_pairs(self):
+            rgb = gate_box_draw_rgb(box_root)
+            if rgb is None:
+                continue
+            box_tiles = [t for t in box_tiles if 0 <= t.x < self.width and 0 <= t.y < self.height]
+            btn_tiles = [t for t in btn_tiles if 0 <= t.x < self.width and 0 <= t.y < self.height]
+            if not box_tiles or not btn_tiles:
+                continue
+            r, g, b = rgb
+            bx = sum(center(t.x, t.y)[0] for t in box_tiles) / len(box_tiles)
+            by = sum(center(t.x, t.y)[1] for t in box_tiles) / len(box_tiles)
+            px = sum(center(t.x, t.y)[0] for t in btn_tiles) / len(btn_tiles)
+            py = sum(center(t.x, t.y)[1] for t in btn_tiles) / len(btn_tiles)
+            draw_list.add_line(bx, by, px, py, imgui.get_color_u32_rgba(r, g, b, 0.3), thickness)
+
     def draw(self, draw_list, x, y, width, height, level, depth, fliph):
-        
+
         border_padding = 0
-        
+
         draw_list.add_rect_filled(x+border_padding/1.5, y+border_padding/1.5, x+width-border_padding/1.25, y+height-border_padding/1.25, self.color(level, 1 if self.fillwithwalls else 0.5))
-        if depth >= 0: # don't draw outer border on block windows
+        if depth >= 0:
             draw_list.add_rect(x+border_padding/2, y+border_padding/2, x+width-border_padding/2, y+height-border_padding/2, 0xff000000, thickness=0)
             self.draw_children(draw_list, x+border_padding, y+border_padding, width-2*border_padding, height-2*border_padding, level, depth, fliph ^ self.fliph)
         else:
@@ -142,9 +192,9 @@ class Block:
                 for vert in range(1,self.width):
                     draw_list.add_line(x+vert*width/self.width,y,x+vert*width/self.width,y+height,imgui.get_color_u32_rgba(*Design.gridstyle), Design.gridwidth)
                 for horz in range(1,self.height):
-                    draw_list.add_line(x,y+horz*height/self.height,x+height,y+horz*height/self.height,imgui.get_color_u32_rgba(*Design.gridstyle), Design.gridwidth)
+                    draw_list.add_line(x,y+horz*height/self.height,x+width,y+horz*height/self.height,imgui.get_color_u32_rgba(*Design.gridstyle), Design.gridwidth)
             self.draw_children(draw_list, x, y, width, height, level, depth, fliph ^ self.fliph)
-        
+
         if self.exitref and depth > -1:
             if self.exitref.infenter:
                 w = width / (self.exitref.infenternum + 1) * 1.3
@@ -152,18 +202,14 @@ class Block:
                 h2 = h * 1.3
                 for i in range(self.exitref.infenternum + 1):
                     draw_epsilon(draw_list, x + width/2 - w/2, y + (h - h2)/2 + i*h, w, h2)
-                #draw_list.add_rect(x, y, x + width, y + height, 0xff3f3f3f, thickness=border)
-                #draw_list.add_rect_filled(x, y, x + width, y + height, 0x3fffffff)
 
 
         if self.fliph and depth >= 0:
             draw_shine(draw_list, x, y, width, height, fliph ^ self.fliph)
-        # Useful Mod (Always Enabled Internal)
-        # TODO uncomment
-        if True: # depth >= 0:
-            if self.usefulTags and "?WEI" in self.usefulTags:
+        if depth >= 0:
+            if self.usefulTags and "WEI" in self.usefulTags:
                 draw_weight(draw_list, x, y, width, height)
-            if self.usefulTags and "?PIN" in self.usefulTags:
+            if self.usefulTags and "PIN" in self.usefulTags:
                 draw_pin(draw_list, x, y, width, height)
         if self.specialeffect in [2,3]:
             draw_shine(draw_list, x, y, width, height, self.specialeffect == 3)
@@ -174,6 +220,9 @@ class Block:
 
         if min(width,height) > 15 and depth > -1:
             draw_list.add_text(x + width/20, y + height/30, 0xffffffff, str(self.id))
+        draw_glue_edges(draw_list, x, y, width, height, self.glue)
+        if self.oneway:
+            draw_oneway_gate(draw_list, x, y, width, height, self.oneway, True)
 
     def color(self, level, brightness=1):
         color = Palette.pals[level.metadata["custom_level_palette"]].get_color((self.hue, self.sat, self.val))
@@ -188,7 +237,6 @@ class Block:
         return children
 
     def get_child(self, x, y):
-        # only one child, prioritizes non-floor
         floor = None
         for child in self.children:
             if child.x == x and child.y == y:
@@ -200,7 +248,8 @@ class Block:
 
     def remove_child(self, child):
         child.parent = None
-        self.children.remove(child)
+        if child in self.children:
+            self.children.remove(child)
         return child
 
     def place_child(self, x, y, child, refcheck=True):
@@ -212,22 +261,17 @@ class Block:
         else:
             self.children.insert(0, child)
             child.parent = self
-            # check if exitref but could be normal block
-            if type(child) == Ref and (child.exitblock and not child.infexit and not child.infenter 
+            if type(child) == Ref and (child.exitblock and not child.infexit and not child.infenter
                 and refcheck and child.id in self.level.blocks and not Design.hub):
                 self.remove_child(child)
                 self.place_child(x, y, self.level.blocks[child.id])
                 return
-            # See if block is deep child of itself
-            # If so, change child self to exit ref
             if type(child) == Block:
-                # If block being put in self
                 if child.id == self.id:
                     self.remove_child(self)
                     exit_ref = self.make_ref(self.level, False)
                     self.place_child(x, y, exit_ref, False)
                     return
-                # Check for deep child
                 elif self.parent:
                     turn_ref = False
                     curr = self.parent
@@ -245,21 +289,33 @@ class Block:
         child.y = y
 
     def menu(self, level):
+        if self.level.editor_options['preopen'] == False:
+            changed, value = imgui.checkbox("Show", to_bool(self.show))
+            if changed:
+                self.show=value
+            imgui.separator()
         if Design.placedebug:
             imgui.bullet_text(str(self))
             imgui.bullet_text("Exit:"+str(self.exitref))
             imgui.bullet_text("Par:"+str(self.parent))
             imgui.bullet_text("Music:"+str(self.music))
+        imgui_glue_editor(self)
+        imgui_oneway_editor(self)
+        imgui.separator()
+        imgui.core.push_item_width(90)
         try:
-            changed, value = imgui.input_int("ID", self.id, flags=imgui.INPUT_TEXT_ENTER_RETURNS_TRUE)
+            imgui_label_left(" ID :")
+            imgui.core.push_id("block_ID")
+            changed, value = imgui.input_int("", self.id, flags=imgui.INPUT_TEXT_ENTER_RETURNS_TRUE)
+            imgui.core.pop_id()
+            imgui.same_line()
             if changed:
                 if not UIstate.focused:
                     UIstate.focused = True
                     delta = math.copysign(1, value - self.id)
                     while value in [block.id for block in level.blocks.values()] :
                         value += delta
-                    # Get refs before our ID changes
-                    
+
                     refs = self.get_refs()
                     level.blocks.pop(self.id, None)
                     self.id = value
@@ -269,19 +325,37 @@ class Block:
                     UIstate.focused = False
         except:
             pass
-        changed, value = imgui.input_int("Width", self.width)
+
+        imgui_label_left("Zoom Factor")
+
+        imgui.core.push_id("block_zf")
+        imgui.core.push_item_width(55)
+        changed, value = imgui.input_float("", self.zoomfactor)
+        imgui.core.pop_item_width()
+        imgui.core.pop_id()
+        if changed:
+            self.zoomfactor = value
+        imgui_label_left("Width")
+        imgui.core.push_id("block_width")
+        changed, value = imgui.input_int("", self.width)
+        imgui.core.pop_id()
         if changed and value > 0:
             self.width = value
             if imgui.get_io().key_shift:
                 self.height = value
-        changed, value = imgui.input_int("Height", self.height)
+        imgui.same_line()
+        imgui_label_left("Height")
+        imgui.core.push_id("block_height")
+        changed, value = imgui.input_int("", self.height)
+        imgui.core.pop_id()
+        imgui.pop_item_width()
         if changed and value > 0:
             self.height = value
             if imgui.get_io().key_shift:
                 self.width = value
-        changed, value = imgui.input_float("Zoom Factor", self.zoomfactor)
-        if changed:
-            self.zoomfactor = value
+        imgui.separator()
+
+
         if imgui.begin_menu("Change Block Color"):
             for color in Palette.pals[0].colors:
                 h, s, v = Palette.pals[level.metadata["custom_level_palette"]].get_color(color)
@@ -303,9 +377,27 @@ class Block:
         if changed:
             self.fillwithwalls = int(value)
             if value:
-                while len(self.children) != 0: #for whatever reason, iterating through self.children stops early, and i gotta do it more than once. :/
+                while len(self.children) != 0:
                     for child in self.children:
                         self.remove_child(child)
+        if self.exitref is not None:
+            is_unenterable = to_bool(self.exitref.infexit)
+            imgui.push_id("block_unenterable")
+            changed, value = imgui.checkbox("Unenterable", is_unenterable)
+            if changed:
+                if value:
+                    self.exitref.infexit = 1
+                else:
+                    self.exitref.infexit = 0
+            imgui.pop_id()
+            if imgui.is_item_hovered():
+                imgui.set_tooltip(
+                    "Makes this box unenterable by the player.\n" +
+                    "Sets: infinite exit on the exit ref.\n" +
+                    "To hide the inf-exit glyph: set Special Effect to 11,\n" +
+                    "and add a separate floating-in-space infinite exit ref\n" +
+                    "at a different tile position."
+                )
         changed, value = imgui.checkbox("Player", to_bool(self.player))
         if changed:
             self.player = int(value)
@@ -315,23 +407,36 @@ class Block:
             if changed:
                 self.playerorder = value
             imgui.unindent()
+        imgui.same_line()
         changed, value = imgui.checkbox("Possessable", to_bool(self.possessable))
         if changed:
             self.possessable = int(value)
-        changed, value = imgui.checkbox("Flip Horizontally", to_bool(self.fliph))
-        if changed:
-            self.fliph = int(value)
+        if not usefulmod.enabled:
+            changed, value = imgui.checkbox("Flip Horizontally", to_bool(self.fliph))
+            if changed:
+                self.fliph = int(value)
+        else:
+            changed, value = imgui.checkbox("Flip Horizontally", to_bool(self.fliph & 1))
+            if changed:
+                self.fliph = self.fliph ^ 1
+            imgui.same_line()
+            changed, value = imgui.checkbox("Flip Vert", to_bool(self.fliph & 2))
+            if changed:
+                self.fliph = self.fliph ^ 2
         changed, value = imgui.checkbox("Float in Space", to_bool(self.floatinspace))
         if changed:
             self.floatinspace = int(value)
-        changed, value = imgui.combo("Special Effect", list(special_effects.keys()).index(self.specialeffect), list(special_effects.values()))
+        imgui.core.push_item_width(90)
+        effect_keys = list(special_effects.keys())
+        effect_index = effect_keys.index(self.specialeffect) if self.specialeffect in effect_keys else 0
+        changed, value = imgui.combo("Special Effect", effect_index, list(special_effects.values()))
+        imgui.core.pop_item_width()
         if changed:
-            self.specialeffect = list(special_effects.keys())[value]
-        # UsefulMod (Conditional UI)
+            self.specialeffect = effect_keys[value]
         if usefulmod.enabled:
             umenu(self,imgui)
 
-    
+
     def palette_menu(self, level):
         self.menu(level)
         imgui.separator()

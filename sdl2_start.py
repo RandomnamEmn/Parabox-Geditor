@@ -1,17 +1,15 @@
-# -*- coding: utf-8 -*-
+
 import multiprocessing
-# import glfw
 from sdl2 import *
 import ctypes
 import OpenGL.GL as gl
 
 import imgui
-# from imgui.integrations.glfw import GlfwRenderer
 from imgui.integrations.sdl2 import SDL2Renderer
 
 import time
 
-from editor import *
+from editor import Editor
 import style as imgui_style
 
 class Key:
@@ -73,7 +71,6 @@ def main():
                     keyboard.map[event.key.keysym.scancode].released = True
                     keyboard.map[event.key.keysym.scancode].down = False
             impl.process_event(event)
-        # glfw.poll_events()
         impl.process_inputs()
 
         if time.time() <= last_time:
@@ -97,11 +94,9 @@ def main():
 
         imgui.render()
         impl.render(imgui.get_draw_data())
-        # glfw.swap_buffers(window)
         SDL_GL_SwapWindow(window)
 
     impl.shutdown()
-    # glfw.terminate()
     SDL_GL_DeleteContext(gl_context)
     SDL_DestroyWindow(window)
     SDL_Quit()
@@ -145,12 +140,10 @@ def impl_pysdl2_init():
     SDL_GL_MakeCurrent(window, gl_context)
     if SDL_GL_SetSwapInterval(1) < 0:
         print("Warning: Unable to set VSync! SDL Error: " + SDL_GetError().decode("utf-8"))
-        # exit(1)
 
     return window, gl_context
 
 
 if __name__ == "__main__":
-    # pyinstaller infinite loop fix???
     multiprocessing.freeze_support()
     main()

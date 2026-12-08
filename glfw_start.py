@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+
 import multiprocessing
 import glfw
 import OpenGL.GL as gl
@@ -17,10 +17,9 @@ from level import *
 from editor import *
 import style as imgui_style
 
-# TODO: pick different default per os
 if platform.system() == "Windows":
-    levels_folder = "~\Appdata\LocalLow\Patrick Traynor\Patrick's Parabox\custom_levels"
-elif platform.system() == "Darwin": # Mac OS X
+    levels_folder = "~/Appdata/LocalLow/Patrick Traynor/Patrick's Parabox/custom_levels"
+elif platform.system() == "Darwin":
     levels_folder = "~/Library/Application Support/com.PatrickTraynor.PatricksParabox/custom_levels"
 elif platform.system() == "Linux":
     levels_folder = "~/.config/unity3d/Patrick Traynor/Patrick's Parabox"
@@ -80,7 +79,6 @@ def main():
         impl.process_inputs()
 
         if not glfw.get_window_attrib(window, glfw.FOCUSED):
-            # use fewer resources when not in front
             continue
 
         imgui.new_frame()
@@ -114,14 +112,12 @@ def impl_glfw_init():
         print("Could not initialize OpenGL context")
         exit(1)
 
-    # OS X supports only forward-compatible core profiles from 3.2
     glfw.window_hint(glfw.CONTEXT_VERSION_MAJOR, 3)
     glfw.window_hint(glfw.CONTEXT_VERSION_MINOR, 3)
     glfw.window_hint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
 
     glfw.window_hint(glfw.OPENGL_FORWARD_COMPAT, gl.GL_TRUE)
 
-    # Create a windowed mode window and its OpenGL context
     window = glfw.create_window(
         int(width), int(height), window_name, None, None
     )
@@ -136,6 +132,5 @@ def impl_glfw_init():
 
 
 if __name__ == "__main__":
-    # pyinstaller infinite loop fix???
     multiprocessing.freeze_support()
     main()

@@ -11,6 +11,7 @@ class Editor:
         self.hovered = None
         self.menuing = None
         self.clicked = None
+        self.useful_warn_pending = False
         self.help_open = False
         self.new_size = [5,5]
         self.samples = [
@@ -22,8 +23,8 @@ class Editor:
         self.hub = hubtools.HubTools(self)
         self.levels_folder = ""
         if platform.system() == "Windows":
-            self.levels_folder = "~\Appdata\LocalLow\Patrick Traynor\Patrick's Parabox\custom_levels"
-        elif platform.system() == "Darwin": # Mac OS X
+            self.levels_folder = "~/Appdata/LocalLow/Patrick Traynor/Patrick's Parabox/custom_levels"
+        elif platform.system() == "Darwin":
             self.levels_folder = "~/Library/Application Support/com.PatrickTraynor.PatricksParabox/custom_levels"
         elif platform.system() == "Linux":
             self.levels_folder = "~/.config/unity3d/Patrick Traynor/Patrick's Parabox/custom_levels"
@@ -40,69 +41,7 @@ class Editor:
         self.level_invalid = False
 
         imgui.get_io().ini_file_name = b""
-
-    def loadlevel(self):
-        # Reset hubtools when we load a level
-        self.hub = hubtools.HubTools(self)
-        kwargs = {}
-        self.level_name = self.files[self.file_choice]
-        hub_parent = False
-        level_number = 0
-        credits = ''
-        difficulty = 0
-        possess_vfx = 0
-        if self.level_name != 'hub.txt':
-            hub_parent = os.path.exists('puzzle_data.txt')
-        else:
-            try:
-                with open('credits.txt','r') as f:
-                    credits = f.read()
-            except:
-                credits = ""
-        if os.path.exists("area_data.txt"):
-            kwargs["area_data"] = open('area_data.txt', 'r').read()
-        if hub_parent:
-            try:
-                with open('puzzle_data.txt','r') as file:
-                    puzzle_data = {line.split(' ')[0]:line.split(' ')[1:] for line in file.read().split('\n')}
-                difficulty, possess_vfx, level_number = [int(n) for n in puzzle_data[Path(self.level_name).stem]]
-            except (FileNotFoundError, KeyError):
-                pass
-        with open(self.level_name) as file:
-            try:
-                self.level = Level(self.level_name, file.read(), level_number, hub_parent, difficulty, bool(possess_vfx), credits, **kwargs)
-            except Exception as Err:
-                print(traceback.format_exc())
-                self.level_invalid=True
-                
-                
-    def save_level(self):
-        save_data, is_hub, parent, level_number, areas, credits, possess_fx, difficulty = self.level.save()
-        with open(self.level_name, "w" if os.path.exists(self.level_name) else "x") as file:
-            file.write(save_data)
-        if is_hub:
-            with open('credits.txt','x' if not os.path.exists('credits.txt') else 'w') as f:
-                f.write(credits)
-            with open('area_data.txt','x' if not os.path.exists('area_data.txt') else 'w') as f:
-                f.write('\n'.join([f'{name.replace(" ","_")} {music}' if name is not None else '' for name, music in areas]))
-            if not os.path.exists('save0.txt'):
-                with open('save0.txt','x'):
-                    pass
-            if len(areas) == 0:
-                self.open_warn = True
-        # TODO figure out what parent is
-        elif parent:
-            if not os.path.exists('puzzle_data.txt'):
-                with open('puzzle_data.txt','x'):
-                    pass
-                puzzle_data = {}
-            else:
-                with open('puzzle_data.txt', "r") as file:
-                    puzzle_data = {line.split(' ',1)[0]:line.split(' ',1)[1] for line in file.read().split('\n')}
-            # Edits puzzle data for one file (no existence check needed)
-            puzzle_data[Path(self.level_name).stem] = f'{difficulty} {possess_fx} {level_number}'
-            with open('puzzle_data.txt', "w") as file:
-                file.write('\n'.join([key + ' ' + value for key,value in puzzle_data.items()]))
+    from .loadsave import loadlevel, savelevel
 
     def main_loop(self, keyboard):
         overlay_draw_list = imgui.get_overlay_draw_list()
@@ -110,7 +49,6 @@ class Editor:
         if self.did_code:
             imgui.get_style().colors[imgui.COLOR_TEXT] = list(colorsys.hsv_to_rgb((time.time()/5)%1,1,1))+[1]
         menu_choice = None
-        # Main Menu Bar
         if imgui.begin_main_menu_bar():
             if imgui.begin_menu("File", True):
                 if imgui.menu_item("New", "ctrl+n")[0]:
@@ -119,7 +57,7 @@ class Editor:
                 if imgui.menu_item("Open...", "ctrl+o")[0]:
                     menu_choice = "file.open"
                 if imgui.menu_item("Save", "ctrl+s", enabled = (self.level != None and self.files != None and self.level_name != None))[0]:
-                    self.save_level()
+                    self.savelevel()
                 if imgui.menu_item("Save As...", "ctrl+shift+s", enabled = self.level != None )[0]:
                     menu_choice = "file.saveas"
                 imgui.separator()
@@ -130,13 +68,11 @@ class Editor:
             if imgui.begin_menu("Edit", self.level != None):
                 self.level.edit_menu()
                 imgui.end_menu()
-            # Show hub tools menu and store data in hubstate
             if self.level and self.level.is_hub and imgui.begin_menu("Hub Tools"):
                 self.hub.menu()
                 imgui.end_menu()
             
             if imgui.begin_menu("Extra"):
-                # UsefulMod Extra
                 changed, value = imgui.checkbox("Enable UsefulMod", usefulmod.enabled)
                 if changed:
                     usefulmod.enable(floor_types, value)
@@ -158,14 +94,49 @@ class Editor:
                 changed, value = imgui.checkbox("Block Debug Info", Design.placedebug)
                 if changed:
                     Design.placedebug = value
+                imgui.separator()
+                if self.level:
+                    changed, value = imgui.checkbox("Preopen", self.level.editor_options['preopen'])
+                    if changed: self.level.editor_options['preopen']=value
                 imgui.end_menu()
-            
-            
+            if usefulmod.enabled and self.level != None and imgui.begin_menu("Usefulmod"):
+                if imgui.begin_menu("Fixes"):
+                    changed, value = imgui.checkbox("Seam Fix", to_bool(self.level.metadata["seam_fix"]))
+                    if changed: self.level.metadata["seam_fix"] = int(value)
+                    changed, value = imgui.checkbox("Banish Fix", to_bool(self.level.metadata["banish_fix"]))
+                    if changed: self.level.metadata["banish_fix"] = int(value)
+                    changed, value = imgui.checkbox("Epsilon Fix", to_bool(self.level.metadata["epsi_fix"]))
+                    if changed: self.level.metadata["epsi_fix"] = int(value)
+                    changed, value = imgui.checkbox("Ifz Eat Fix", to_bool(self.level.metadata["ifzeat_fix"]))
+                    if changed: self.level.metadata["ifzeat_fix"] = int(value)
+                    imgui.end_menu()
+                if imgui.begin_menu("Styles"):
+                    imgui_label_left("WinfSense(!)")
+                    imgui.core.push_item_width(60)
+                    imgui.core.push_id("use_winf")
+                    changed, value = imgui.input_int("", self.level.metadata["winfz_sensitivity"])
+                    if changed:
+                        if 3 >= value and value >= 0: self.level.metadata["winfz_sensitivity"] = value
+                    imgui.core.pop_id()
+                    imgui.core.pop_item_width()
+                    changed, value = imgui.checkbox("Hue Shift", to_bool(self.level.metadata["hue_shift"]))
+                    if changed: self.level.metadata["hue_shift"] = int(value)
+                    changed, value = imgui.checkbox("White eyes", to_bool(self.level.metadata["white_eyes"]))
+                    if changed: self.level.metadata["white_eyes"] = int(value)
+                    changed, value = imgui.checkbox("Zoom in", to_bool(self.level.metadata["zoom_in"]))
+                    if changed: self.level.metadata["zoom_in"] = int(value)
+                    changed, value = imgui.checkbox("Zoom Out", to_bool(self.level.metadata["zoom_out"]))
+                    if changed: self.level.metadata["zoom_out"] = int(value) 
+                    imgui.end_menu()
+                changed, value = imgui.checkbox("Ice Move", to_bool(self.level.metadata["ice_move"]))
+                if changed: self.level.metadata["ice_move"] = int(value) 
+                imgui.end_menu()
             if imgui.begin_menu("Help"):
                 imgui.bullet_text("To create a new level, go to File > New.")
                 imgui.bullet_text("Left click a tile in the palette to grab it, or click the plus to make a new box.")
                 imgui.bullet_text("Holding down shift while placing a tile will let you draw multiple tiles at once,\nand while placing a box, it will let you place a clone of said box.")
                 imgui.bullet_text("Holding down \"a\" while placing a tile will let you draw multiple tiles in one spot")
+                imgui.bullet_text("Press ctrl to drop a tile you are holding.\nShift-click a tile, then press ctrl, to delete it without placing it anywhere.")
                 imgui.bullet_text("Right click tiles, in the palette or in a box, to edit them.")
                 imgui.bullet_text("If you're confused with making hubs, watch")
                 imgui.same_line()
@@ -184,7 +155,6 @@ class Editor:
                 imgui.text("to open in-game.")
                 imgui.end_menu()
             imgui.end_main_menu_bar()
-        # Shortcuts
         if io.key_ctrl:
             if keyboard.n.pressed:
                 self.level = Level("untitled", "version 4\n#\n")
@@ -194,8 +164,11 @@ class Editor:
                 if io.key_shift or self.level_name == None:
                     menu_choice = "file.saveas"
                 elif self.files != None:
-                    self.save_level()
-        # Secret 
+                    self.savelevel()
+        if io.key_ctrl and self.cursor_held is not None \
+                and not (keyboard.n.pressed or keyboard.o.pressed or keyboard.s.pressed):
+            self.cursor_held = None
+            self.clicked = None
         if keyboard.up.pressed:
             self.code_check.append('up')
         if keyboard.down.pressed:
@@ -219,7 +192,6 @@ class Editor:
                 self.code_check = []
             else:
                 self.code_check = self.code_check[1:]
-        # Popup Initializers
         if self.open_warn:
             self.open_warn = False
             imgui.open_popup('save.hub.no_area_warn')
@@ -228,8 +200,10 @@ class Editor:
             imgui.open_popup('file.failed')
         if usefulmod.warn:
             usefulmod.warn = False
+            self.useful_warn_pending = True
+        elif self.useful_warn_pending:
+            self.useful_warn_pending = False
             imgui.open_popup("extra.useful")
-        # Popups
         if imgui.begin_popup("secret.gui"):
             imgui.push_style_color(imgui.COLOR_TEXT, .702, 0, .42)
             imgui.text("""+------------------------+
@@ -254,8 +228,8 @@ class Editor:
             imgui.end_popup()
         if imgui.begin_popup('save.hub.no_area_warn'):
             imgui.push_style_color(imgui.COLOR_TEXT, 1.0, 1.0, 0.0)
-            imgui.text('   / \   ')
-            imgui.text('  / | \  ')
+            imgui.text(r'   / \   ')
+            imgui.text(r'  / | \  ')
             imgui.text(' /  .  \\ ')
             imgui.text('/_______\\')
             imgui.pop_style_color(1)
@@ -268,8 +242,8 @@ class Editor:
             imgui.end_popup()
         if imgui.begin_popup('file.failed'):
             imgui.push_style_color(imgui.COLOR_TEXT, 1.0, 1.0, 0.0)
-            imgui.text('   / \   ')
-            imgui.text('  / | \  ')
+            imgui.text(r'   / \   ')
+            imgui.text(r'  / | \  ')
             imgui.text(' /  .  \\ ')
             imgui.text('/_______\\')
             imgui.pop_style_color(1)
@@ -278,8 +252,8 @@ class Editor:
             imgui.end_popup()
         if imgui.begin_popup('extra.useful'):
             imgui.push_style_color(imgui.COLOR_TEXT, 1.0, 1.0, 0.0)
-            imgui.text('   / \   ')
-            imgui.text('  / | \  ')
+            imgui.text(r'   / \   ')
+            imgui.text(r'  / | \  ')
             imgui.text(' /  .  \\ ')
             imgui.text('/_______\\')
             imgui.pop_style_color(1)
@@ -289,7 +263,6 @@ class Editor:
             if imgui.button('Enable UsefulMod now'):
                 usefulmod.enable(floor_types)
                 imgui.close_current_popup()
-            # Purge Features
             imgui.push_style_color(imgui.COLOR_TEXT, 1.0, 0.0, 0.0)
             if imgui.button('Reload removing UsefulMod features'):
                 usefulmod.purge = True
@@ -311,7 +284,6 @@ class Editor:
                     os.chdir(os.path.expanduser(self.levels_folder_base))
                     self.levels_folder = self.levels_folder_base
                 search_changed = True
-            # TODO Enable non txt files from Extra
             if search_changed:
                 self.files = ['..'] + glob.glob(self.levels_search + "*.txt") + glob.glob(self.levels_search + "*" + os.sep)
             clicked, self.file_choice = imgui.listbox("Levels", self.file_choice, 
@@ -323,7 +295,6 @@ class Editor:
                     os.chdir(os.path.expanduser(self.levels_folder))
                     self.files = ['..'] + glob.glob(self.levels_search + "*.txt") + glob.glob(self.levels_search + "*" + os.sep)
                 else:
-                    # May need to catch here for non-levels as hubtools
                     self.loadlevel()
                     imgui.close_current_popup()
             imgui.end_popup()
@@ -362,7 +333,7 @@ class Editor:
                     self.file_choice = self.files.index(self.level_name)
                 new = self.file_choice == -1
                 if (imgui.button("Save New") if new else False) or clicked:
-                    self.save_level()
+                    self.savelevel()
                     imgui.close_current_popup()
 
             except Exception as e:
@@ -373,7 +344,6 @@ class Editor:
 
         self.last_hovered = self.hovered
         self.hovered = None
-        # use hubstate to determine what is open and what windows we need to make
         self.hub.show()
         if self.level:
             try:
@@ -384,103 +354,162 @@ class Editor:
                         continue
                     if self.hub.hideBlocks():
                         continue
-                    imgui.set_next_window_size(block.window_size, round((block.window_size - 24) / block.width * block.height + 43))
-                    imgui.set_next_window_position(
-                        (30 + int(block.id) * 150) % (imgui.get_io().display_size.x - 150),
-                        50 + int((30 + int(block.id) * 150) / (imgui.get_io().display_size.x - 150))*200,
-                        condition=imgui.APPEARING
-                    )
-                    if imgui.begin(str(block.id) + " : " + self.level.name):
-                        if imgui.begin_child("nodrag", 0, 0, True, imgui.WINDOW_NO_MOVE):
-                            draw_list = imgui.get_window_draw_list()
-                            x, y = imgui.get_window_position()
-                            x += 4
-                            y += 4
-                            w, h = imgui.get_content_region_available()
-                            w += 8
-                            block.draw(draw_list, x, y, w, w / block.width * block.height, self.level, -1, block.fliph)
-                            pos = imgui.get_mouse_position()
-                            px = int((pos.x - x) / (w / block.width))
-                            py = block.height - int(math.ceil((pos.y - y) / max((h / block.height),0.01)))
-                            shift = imgui.get_io().key_shift
-                            if imgui.is_window_hovered():
-                                self.hovered = (block, px, py)
-                                if imgui.is_mouse_clicked() or (shift and imgui.is_mouse_down() and self.hovered != self.last_hovered):
-                                    pickup = block.get_child(px, py)
-                                    last_held = self.cursor_held
-                                    if self.cursor_held:
-                                        if shift:
-                                            to_place = self.cursor_held.copy(self.level, True)
-                                        else:
-                                            to_place = self.cursor_held
-                                            self.cursor_held = None
-                                        block.place_child(px, py, to_place)
-                                    if pickup:
-                                        if last_held and ((type(pickup) == Floor) != (type(last_held) == Floor)) or keyboard.a.down:
-                                            pass # only one is floor, they can coexist
-                                        else:
-                                            block.remove_child(pickup)
+                    if self.level.editor_options['preopen'] or block.show:
+                        imgui.set_next_window_size(block.window_size, round((block.window_size - 24) / block.width * block.height + 43))
+                        imgui.set_next_window_position(
+                            (30 + int(block.id) * 150) % (imgui.get_io().display_size.x - 150),
+                            50 + int((30 + int(block.id) * 150) / (imgui.get_io().display_size.x - 150))*200,
+                            condition=imgui.APPEARING
+                        )
+                        if imgui.begin(str(block.id) + " : " + self.level.name):
+                            if imgui.begin_child("nodrag", 0, 0, True, imgui.WINDOW_NO_MOVE):
+                                draw_list = imgui.get_window_draw_list()
+                                x, y = imgui.get_window_position()
+                                x += 4
+                                y += 4
+                                w, h = imgui.get_content_region_available()
+                                w += 8
+                                h = w / block.width * block.height
+                                block.draw(draw_list, x, y, w, h, self.level, -1, block.fliph)
+                                pos = imgui.get_mouse_position()
+                                px = int((pos.x - x) / (w / block.width))
+                                py = block.height - int(math.ceil((pos.y - y) / max((h / block.height),0.01)))
+                                shift = imgui.get_io().key_shift
+                                if imgui.is_window_hovered() and 0 <= px < block.width and 0 <= py < block.height:
+                                    self.hovered = (block, px, py)
+                                    if imgui.is_mouse_clicked() or (shift and imgui.is_mouse_down() and self.hovered != self.last_hovered):
+                                        pickup = block.get_child(px, py)
+                                        last_held = self.cursor_held
+                                        if self.cursor_held:
                                             if shift:
-                                                pickup = None
+                                                to_place = self.cursor_held.copy(self.level, True)
                                             else:
-                                                self.cursor_held = pickup
-                                                self.clicked = self.hovered
-                                elif not shift and imgui.is_mouse_released() and self.clicked and self.cursor_held and self.hovered != self.clicked:
-                                    clash = block.get_child(px, py)
-                                    if not clash or ((type(clash) == Floor) != (type(self.cursor_held) == Floor)):
-                                        block.place_child(px, py, self.cursor_held)
-                                        self.cursor_held = None
-                                if imgui.is_mouse_released():
-                                    self.clicked = None
-                            if (self.menuing or self.hovered or [0])[0] == block:
-                                if imgui.begin_popup_context_window():
-                                    if not self.menuing:
-                                        self.menuing = self.hovered
-                                    parent, px, py = self.menuing
-                                    has_floor = False
-                                    first = True
-                                    for block in parent.get_children(px, py):
-                                        if first:
-                                            first = False
-                                        else:
-                                            imgui.separator()
-                                        if type(block) == Floor:
-                                            has_floor = True
-                                        block.menu(self.level)
-                                    if not has_floor:
-                                        if not first:
-                                            imgui.separator()
-                                        Floor.empty_menu(self.level, parent, px, py)
-                                    imgui.end_popup()
-                                else:
-                                    self.menuing = None
-                        imgui.end_child()
-                        if type(block) == Block and block.window_size != imgui.get_window_width():
-                            block.window_size = imgui.get_window_width()
-                    imgui.end()
+                                                to_place = self.cursor_held
+                                                self.cursor_held = None
+                                            block.place_child(px, py, to_place)
+                                        if pickup:
+                                            if last_held and ((type(pickup) == Floor) != (type(last_held) == Floor)) or keyboard.a.down:
+                                                pass
+                                            else:
+                                                block.remove_child(pickup)
+                                                if shift:
+                                                    pickup = None
+                                                else:
+                                                    self.cursor_held = pickup
+                                                    self.clicked = self.hovered
+                                    elif not shift and imgui.is_mouse_released() and self.clicked and self.cursor_held and self.hovered != self.clicked:
+                                        clash = block.get_child(px, py)
+                                        if not clash or ((type(clash) == Floor) != (type(self.cursor_held) == Floor)):
+                                            block.place_child(px, py, self.cursor_held)
+                                            self.cursor_held = None
+                                    if imgui.is_mouse_released():
+                                        self.clicked = None
+                                if (self.menuing or self.hovered or [0])[0] == block:
+                                    if imgui.begin_popup_context_window():
+                                        if not self.menuing:
+                                            self.menuing = self.hovered
+                                        parent, px, py = self.menuing
+                                        has_floor = False
+                                        first = True
+                                        for child_i, child in enumerate(parent.get_children(px, py)):
+                                            if first:
+                                                first = False
+                                            else:
+                                                imgui.separator()
+                                            if type(child) == Floor:
+                                                has_floor = True
+                                            imgui.push_id(str(child_i))
+                                            child.menu(self.level)
+                                            imgui.pop_id()
+                                        if not has_floor:
+                                            if not first:
+                                                imgui.separator()
+                                            Floor.empty_menu(self.level, parent, px, py)
+                                        imgui.end_popup()
+                                    else:
+                                        self.menuing = None
+                            imgui.end_child()
+                            if type(block) == Block and block.window_size != imgui.get_window_width():
+                                block.window_size = imgui.get_window_width()
+                        imgui.end()
             except RuntimeError:
                 pass
 
             window_size = imgui.get_io().display_size
             imgui.set_next_window_size(window_size.x - 60, 80, condition=imgui.APPEARING)
+            imgui.set_next_window_position(30, window_size.y - 400, condition=imgui.APPEARING)
+            """
+            if imgui.begin("StyleDebug"):  
+                FrameDebug.ensure('ret', "None")
+                FrameDebug.ensure('rep', False)
+                FrameDebug.ensure('pal', False)
+                FrameDebug.ensure('code', "")
+                FrameDebug.ensure('codeh', 30)
+                #region Debug UI
+                imgui.core.push_id("frd1")
+                _, code = imgui.input_text_multiline('',FrameDebug.code, 2056, imgui.get_content_region_available()[0], FrameDebug.codeh); FrameDebug.code = code
+                imgui.core.pop_id()
+                if FrameDebug.rep: imgui.core.push_style_color(imgui.COLOR_BUTTON, .7, 0, .42, 1)   
+                evalp = imgui.button("eval")
+                if FrameDebug.rep: imgui.core.pop_style_color(1)
+                imgui.same_line()
+                _, rep = imgui.checkbox("Rep", FrameDebug.rep); FrameDebug.rep = rep
+                imgui.same_line()
+                _, pal = imgui.checkbox("Pal", FrameDebug.pal); FrameDebug.pal = pal
+                imgui.same_line()
+                imgui.core.push_item_width(60)
+                imgui.core.push_id("frd2")
+                _, codeh = imgui.input_text('', str(FrameDebug.codeh), 4); 
+                if not imgui.core.is_item_active():
+                    FrameDebug.codeh = int(codeh)
+                imgui.core.pop_id()
+                imgui.core.pop_item_width()
+                imgui.text(str(FrameDebug.ret))
+                #endregion
+                if not pal:
+                    if FrameDebug.rep or evalp:
+                        if not ("print" in code):
+                            FrameDebug.ret = eval(FrameDebug.code)
+                        else:
+                            _print = FrameDebug.print
+                            exec(FrameDebug.code)
+                            FrameDebug.ret = FrameDebug.printload()
+                imgui.end()
+            """
+            imgui.set_next_window_size(window_size.x - 60, 80, condition=imgui.APPEARING)
             imgui.set_next_window_position(30, window_size.y - 110, condition=imgui.APPEARING)
             if not self.hub.hidePalette() and imgui.begin("Palette"):
-                if imgui.begin_child("nodrag", 0, 0, False, imgui.WINDOW_NO_MOVE):
-
+                w2, h2= imgui.get_content_region_available()
+                pallete_blocks=[self.level.blocks[i] for i in sorted(self.level.blocks.keys())]
+                palette_owns = len(self.samples)+len(pallete_blocks)+1
+                palette_width = int((w2) / 50)
+                if palette_width == 0:
+                        palette_width = 1
+                palette_block_height =  -(-palette_owns // palette_width)
+                if imgui.begin_child("nodrag", 0, 50*palette_block_height-5, True, imgui.WINDOW_NO_MOVE):
+                    
                     w, h = imgui.get_content_region_available()
-                    palette_width = int(w / 50)
-                    if palette_width == 0:
-                        palette_width = 1 # prevent divide by 0 error when palette is too skinny
+                    palette_height = int((h+20) / 50)
+                    """
+                    if FrameDebug.pal:
+                        if FrameDebug.rep or evalp:
+                            if not ("print" in FrameDebug.code):
+                                FrameDebug.ret = eval(FrameDebug.code)
+                            else:
+                                print = FrameDebug.print
+                                exec(FrameDebug.code)
+                                FrameDebug.ret = FrameDebug.printload()
+                                print = builtins.print
+                    """
                     draw_list = imgui.get_window_draw_list()
                     x, y = imgui.get_window_position()
-                    x += 2
+                    x += 5
                     y += 2
-
                     i = 0
                     for sample in self.samples:
                         sample.draw(draw_list, x + (i % palette_width)*50, y + int(i / palette_width)*50, 40, 40, self.level, -0.5, False)
                         i += 1
-                    for block in [self.level.blocks[i] for i in sorted(self.level.blocks.keys())]:
+                    for block in pallete_blocks:
                         block.draw(draw_list, x + (i % palette_width)*50, y + int(i / palette_width)*50, 40, 40, self.level, -0.5, block.fliph)
                         i += 1
                     px, py = x + (i % palette_width)*50, y + int(i / palette_width)*50
@@ -493,12 +522,12 @@ class Editor:
                         px = int((pos.x - x) / 50)
                         py = int((pos.y - y) / 50)
                         i = px + py*palette_width
-                        self.hovered = (None, i)
-                        if imgui.is_mouse_clicked():
-                            if self.cursor_held:
-                                self.cursor_held = None
-                            else:
-                                if i >= 0:
+                        if 0 <= i < palette_owns:
+                            self.hovered = (None, i)
+                            if imgui.is_mouse_clicked():
+                                if self.cursor_held:
+                                    self.cursor_held = None
+                                else:
                                     if i < len(self.samples):
                                         self.cursor_held = self.samples[i].copy(self.level)
                                         self.clicked = self.hovered
@@ -587,12 +616,9 @@ class Editor:
                             self.menuing = None
                 imgui.end_child()
                 imgui.end()
-
             if self.cursor_held:
                 x, y = imgui.get_mouse_position()
                 self.cursor_held.draw(overlay_draw_list, x - 10, y - 10, 20, 20, self.level, 0, False)
-        # Error Debug
-        # TODO Change error debug mechanisms
         if self.error:
             imgui.open_popup('Debug')
             if imgui.begin_popup('Debug'):

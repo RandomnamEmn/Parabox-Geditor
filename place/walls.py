@@ -1,6 +1,6 @@
 from random import random
 import imgui
-from .utils import to_bool, draw_eyes
+from .utils import to_bool, draw_eyes, draw_glue_edges, draw_oneway_gate, imgui_glue_editor, glue_string_inline, imgui_oneway_editor, oneway_string_inline
 
 class Wall:
     id = None
@@ -14,17 +14,27 @@ class Wall:
         self.playerorder = to_bool(playerorder)
         self.parent = None
         self.condition = condition
+        self.glue = 0
+        self.oneway = ''
 
     def __repr__(self):
         return f'<Wall at ({self.x},{self.y}) inside of {self.parent}>'
 
     def save(self, level, indent, saved_blocks):
-        line = ["Wall", int(self.x), int(self.y), int(self.player), int(self.possessable), int(self.playerorder), ('' if self.condition is None else self.condition)]
-        return "\n" + "\t"*indent + " ".join(str(i) for i in line)
+        line = ["Wall", int(self.x), int(self.y), int(self.player), int(self.possessable), int(self.playerorder)]
+        if self.condition is not None and self.condition != "":
+            line.append(self.condition)
+        text = "\n" + "\t"*indent + " ".join(str(i) for i in line)
+        text += glue_string_inline(self.glue)
+        text += oneway_string_inline(self)
+        return text
 
     def copy(self, level, held=False):
-        return Wall(0, 0, self.player, self.possessable, self.playerorder, self.condition)
-    
+        w = Wall(0, 0, self.player, self.possessable, self.playerorder, self.condition)
+        w.glue = self.glue
+        w.oneway = self.oneway
+        return w
+
     def draw(self, draw_list, x, y, width, height, level, depth, flip):
         self.parent = self.parent if type(self.parent) is not tuple else self.parent[0]
         left = not self.parent or self.x != 0 and type(self.parent.get_child(self.x - 1, self.y)) != Wall
@@ -59,11 +69,17 @@ class Wall:
             draw_list.add_rect_filled(x, y + height*4/5, x + width/5, y + height, self.parent.color(level, 1.25) if self.parent else 0xffbfbfbf, min(width, height)/4, bottom_and_left)
         if bottomright and not (bottom or right):
             draw_list.add_rect_filled(x + width*4/5, y + height*4/5, x + width, y + height, self.parent.color(level, 0.75) if self.parent else 0xff3f3f3f, min(width, height)/4, bottom_and_right)
+        draw_glue_edges(draw_list, x, y, width, height, self.glue)
+        if self.oneway:
+            draw_oneway_gate(draw_list, x, y, width, height, self.oneway, True)
         if self.player:
             draw_eyes(draw_list, x, y, width, height, True, blink_offset = self.blinkoffset, order = self.playerorder)
         elif self.possessable:
             draw_eyes(draw_list, x, y, width, height, False)
     def menu(self, level):
+        imgui_glue_editor(self)
+        imgui_oneway_editor(self)
+        imgui.separator()
         changed, value = imgui.checkbox("Player", self.player)
         if changed:
             self.player = value

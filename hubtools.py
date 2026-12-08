@@ -12,7 +12,6 @@ class HubTools:
             self.fix_areadata(self.editor.level)
     def show(self):
         if self.troubleshoot:
-            # Check all things in area_data
             _, self.troubleshoot = imgui.begin("!!!", closable=True)
             imgui.bullet_text("Remember to save!")
             imgui.end()
@@ -26,9 +25,7 @@ class HubTools:
             for child in block.children:
                 if type(child)==Ref:
                     refs.append(child)
-        # Keyed list of refs
         krefs = {}
-        # Keyed list of refs with area name (first found)
         valid = {}        
         for ref in refs:
             if ref.id not in krefs:
@@ -38,8 +35,9 @@ class HubTools:
             if ref.area_name != None and ref.area_name != "" and ref.area_name != "_" and ref.id not in valid:
                  valid[ref.id]=ref
         for id in krefs:
-            if krefs[id].get_music() == None:
-                krefs[id].set_music(0)
+            if id in level.blocks:
+                if level.blocks[id].music is None:
+                    level.blocks[id].music = 0
             name = "__"
             if id in valid:
                 name = valid[id].area_name
@@ -49,7 +47,4 @@ class HubTools:
     def area_manager(self):
         krefs = self.fix_areadata(self.editor.level)
         
-        
-                
-                
         

@@ -1,0 +1,5 @@
+PyOpenGL==3.1.10
+PySDL2==0.9.17
+pysdl2-dll==2.0.20; sys_platform == "win32"
+glfw==2.11.0
+./pyimgui-py314-src
